@@ -76,7 +76,7 @@ func (p *Poller) Start() error {
 			return err
 		}
 
-				p.mu.RLock()
+		p.mu.RLock()
 		upperBound := p.maxUpperBound
 		pollInterval := time.Duration(p.pollIntervalSeconds) * time.Second
 		s, ok := p.sounds[rand.Intn(upperBound)]
