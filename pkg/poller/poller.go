@@ -25,14 +25,12 @@ type Poller struct {
 	cancel context.CancelFunc
 	mu sync.RWMutex 
 	running atomic.Bool
+	done chan struct{}
 }
 
 // singleton
 func NewPoller(sounds []sound.Sound, bound, pollInt, globalCooldown int, ctx context.Context) *Poller {
 	once.Do(func() {
-
-		cancelCtx, cancelFunc := context.WithCancel(ctx)
-
 		soundMap := make(map[int]sound.Sound)
 		for i, s := range sounds {
 			soundMap[i] = s
@@ -42,8 +40,7 @@ func NewPoller(sounds []sound.Sound, bound, pollInt, globalCooldown int, ctx con
 			maxUpperBound: bound,
 			pollIntervalSeconds: pollInt,
 			sounds: soundMap,
-			ctx: cancelCtx,
-			cancel: cancelFunc,
+			ctx: ctx,
 			globalCooldown: globalCooldown,
 		}
 
@@ -62,7 +59,20 @@ func (p *Poller) Start() error {
 	if p.running.Swap(true) {
 		return errors.New("Poller already running")
 	}
-	defer p.running.Store(false)
+
+	ctx, cancel := context.WithCancel(p.ctx)
+	done := make(chan struct{})
+
+	p.mu.Lock()
+	p.cancel = cancel
+	p.done = done
+	p.mu.Unlock()
+
+	defer func() {
+		cancel()
+		p.running.Store(false)
+		close(done)
+	}()
 
 	timer := time.NewTimer(time.Duration(p.pollIntervalSeconds)*time.Second)
 	if !timer.Stop() {
@@ -72,7 +82,7 @@ func (p *Poller) Start() error {
 
 	for {
 
-		if err := p.ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 
@@ -84,14 +94,14 @@ func (p *Poller) Start() error {
 
 		if ok {
 			s.Play()
-			if !p.cooldown() {
-				return p.ctx.Err()
+			if !p.cooldown(ctx) {
+				return ctx.Err()
 			}
 		} else {
 			timer.Reset(pollInterval)
 			select {
-			case <-p.ctx.Done():
-				return p.ctx.Err()
+			case <-ctx.Done():
+				return ctx.Err()
 			case <-timer.C:
 			}
 		}
@@ -99,7 +109,37 @@ func (p *Poller) Start() error {
 
 }
 
-func (p *Poller) cooldown() bool {
+func (p *Poller) Stop() {
+	p.mu.Lock()
+	cancel := p.cancel
+	done := p.done
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
+	}
+}
+
+// TODO :: fix this garbage 
+func (p *Poller) AddSound(s sound.Sound) {
+	p.Stop()
+	p.mu.Lock()
+	p.sounds[len(p.sounds)] = s
+	p.mu.Unlock()
+	p.Start()
+}
+
+func (p *Poller) GetSounds() []sound.Sound {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	soundSlice := make([]sound.Sound,0,len(p.sounds))
+	for _, s := range p.sounds {
+		soundSlice = append(soundSlice, s)
+	}
+	return soundSlice
+}
+
+func (p *Poller) cooldown(ctx context.Context) bool {
 
 	if p.globalCooldown <= 0 {
 		return true
@@ -133,7 +173,7 @@ func (p *Poller) cooldown() bool {
 		timer.Reset(time.Duration(sleepDuration) * time.Second)
 
 		select {
-		case <-p.ctx.Done():
+		case <-ctx.Done():
 			fmt.Println("Cooldown cancelled!")
 			return false
 		case <-timer.C:

@@ -9,6 +9,7 @@ import (
 type Sound interface {
 	Play()
 	Name() string
+	Id() string
 }
 
 
